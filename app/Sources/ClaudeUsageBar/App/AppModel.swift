@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import AppKit
+import ClaudeUsageBarCore
 
 /// Central app coordinator. Owns auth state, the usage service, polling timer, and
 /// the in-memory cache of last-known usage data (FR-3.4). Views observe this object;
@@ -43,21 +44,66 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Which metric drives the menu bar label + color, and which dropdown section is
+    /// emphasized — FR-1.3. Persisted to UserDefaults (non-secret pref).
+    @Published var primaryMetric: PrimaryMetric {
+        didSet {
+            PreferencesStore.shared.primaryMetric = primaryMetric
+        }
+    }
+
+    /// FR-1.4: when true, the menu bar shows only the (colored) icon — no percentage/countdown
+    /// text. Persisted to UserDefaults (non-secret pref).
+    @Published var iconOnlyMode: Bool {
+        didSet {
+            PreferencesStore.shared.iconOnlyMode = iconOnlyMode
+        }
+    }
+
+    /// FR-4.1/4.2/4.4: thresholds, per-metric toggles, reset-notification opt-in. Persisted to
+    /// UserDefaults. Editing this in Preferences does NOT retroactively re-fire notifications
+    /// for thresholds already crossed in the current window — it only changes what triggers
+    /// going forward, which matches FR-4.3's "no repeats" intent (a user raising a threshold
+    /// they already crossed shouldn't immediately get spammed).
+    @Published var notificationSettings: NotificationSettings {
+        didSet {
+            PreferencesStore.shared.notificationSettings = notificationSettings
+        }
+    }
+
     // MARK: - Dependencies
 
     private let usageService: UsageService
     private let keychainStore: KeychainStore
+    private let notificationService: NotificationService
     private var pollingTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
+
+    /// Per-metric FR-4.3 dedup state — see `NotificationDedupEngine`. Deliberately in-memory
+    /// only (not persisted): polls repeat every 1-30 minutes per `PollingInterval`, so at most
+    /// one already-fired notification could theoretically re-fire immediately after a relaunch
+    /// (a rare event — sign-out/quit/crash), versus the added complexity + extra UserDefaults
+    /// writes on every single poll that persisting this per-refresh would cost. Traded off
+    /// explicitly in favor of simplicity; see increment report for the full justification.
+    private var dedupState: [PrimaryMetric: NotificationDedupEngine.MetricState] = [:]
 
     // MARK: - Init
 
     init(usageService: UsageService = UsageService(),
-         keychainStore: KeychainStore = KeychainStore()) {
+         keychainStore: KeychainStore = KeychainStore(),
+         notificationService: NotificationService? = nil) {
         self.usageService = usageService
         self.keychainStore = keychainStore
+        // Resolved here (inside the @MainActor-isolated init body) rather than as a default
+        // parameter value — a default-parameter expression is evaluated in a nonisolated
+        // context, so `NotificationService.shared` (itself @MainActor) can't be referenced
+        // there under Swift 6 strict concurrency.
+        self.notificationService = notificationService ?? .shared
         self.pollingInterval = PreferencesStore.shared.pollingInterval
         self.launchAtLoginEnabled = LaunchAtLoginManager.shared.isEnabled
+        self.primaryMetric = PreferencesStore.shared.primaryMetric
+        self.iconOnlyMode = PreferencesStore.shared.iconOnlyMode
+        self.notificationSettings = PreferencesStore.shared.notificationSettings
 
         restoreAuthState()
         observeWakeFromSleep()
@@ -122,6 +168,7 @@ final class AppModel: ObservableObject {
         lastSnapshot = nil
         isStale = false
         statusMessage = nil
+        dedupState = [:]
         stopPollingTimer()
     }
 
@@ -154,6 +201,7 @@ final class AppModel: ObservableObject {
             lastSnapshot = snapshot
             isStale = false
             statusMessage = nil
+            await evaluateNotifications(for: snapshot)
         } catch let error as UsageServiceError {
             handleRefreshError(error)
         } catch {
@@ -175,6 +223,43 @@ final class AppModel: ObservableObject {
                 case .failure:
                     continuation.resume(returning: nil)
                 }
+            }
+        }
+    }
+
+    // MARK: - Notifications (FR-4.1/4.2/4.3/4.4)
+
+    /// Runs `NotificationDedupEngine` for every metric present in the new snapshot, posts any
+    /// newly-crossed-threshold or reset notifications via `NotificationService`, and stores the
+    /// updated dedup state back into `dedupState`. Skips metrics the user has toggled off
+    /// (FR-4.2) entirely — a disabled metric's dedup state isn't even updated, so re-enabling
+    /// it later starts fresh against the snapshot at that time rather than replaying history.
+    private func evaluateNotifications(for snapshot: UsageSnapshot) async {
+        for metric in PrimaryMetric.allCases {
+            guard notificationSettings.isEnabled(for: metric) else { continue }
+            guard let window = metric.window(in: snapshot) else { continue }
+
+            let previous = dedupState[metric] ?? NotificationDedupEngine.MetricState()
+            let (evaluation, newState) = NotificationDedupEngine.evaluate(
+                percentage: window.usedPercentage,
+                resetsAt: window.resetsAt,
+                thresholds: notificationSettings.thresholds,
+                previous: previous
+            )
+            dedupState[metric] = newState
+
+            for threshold in evaluation.crossedThresholds {
+                await notificationService.post(
+                    title: "Claude \(metric.label)",
+                    body: "\(threshold)% of your \(metric.label) limit used."
+                )
+            }
+
+            if evaluation.didReset && notificationSettings.resetNotificationEnabled {
+                await notificationService.post(
+                    title: "Claude \(metric.label)",
+                    body: "\(metric.label) usage has reset to 0%."
+                )
             }
         }
     }
@@ -241,5 +326,14 @@ final class AppModel: ObservableObject {
         if let url = URL(string: "https://claude.ai/settings/usage") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// Resolves the user's chosen primary metric (FR-1.3) against the current snapshot, with
+    /// a graceful fallback to the session window if the chosen metric isn't present in this
+    /// account's payload (e.g. Fable/credits absent — see `UsageSnapshot` docs). Returns `nil`
+    /// only when there's no snapshot at all yet.
+    var primaryWindow: UsageWindow? {
+        guard let snapshot = lastSnapshot else { return nil }
+        return primaryMetric.window(in: snapshot) ?? snapshot.session
     }
 }

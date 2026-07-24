@@ -40,7 +40,8 @@ struct DropdownView: View {
                 UsageRowView(
                     title: "Session (5h)",
                     usedPercentage: snapshot.session.usedPercentage,
-                    resetsAt: snapshot.session.resetsAt
+                    resetsAt: snapshot.session.resetsAt,
+                    isEmphasized: appModel.primaryMetric == .session
                 )
 
                 Divider()
@@ -48,7 +49,8 @@ struct DropdownView: View {
                 UsageRowView(
                     title: "Weekly (all models)",
                     usedPercentage: snapshot.weekly.usedPercentage,
-                    resetsAt: snapshot.weekly.resetsAt
+                    resetsAt: snapshot.weekly.resetsAt,
+                    isEmphasized: appModel.primaryMetric == .weeklyAll
                 )
 
                 if !snapshot.weeklyByModel.isEmpty {
@@ -70,7 +72,8 @@ struct DropdownView: View {
                     UsageRowView(
                         title: "Fable",
                         usedPercentage: fable.usedPercentage,
-                        resetsAt: fable.resetsAt
+                        resetsAt: fable.resetsAt,
+                        isEmphasized: appModel.primaryMetric == .fable
                     )
                 } else {
                     UsageRowUnavailableView(
@@ -86,7 +89,8 @@ struct DropdownView: View {
                         title: "Credits",
                         usedPercentage: credits.usedPercentage,
                         resetsAt: nil,
-                        detailText: "\(Self.currencyText(credits.usedDollars)) / \(Self.currencyText(credits.capDollars)) cap"
+                        detailText: "\(Self.currencyText(credits.usedDollars)) / \(Self.currencyText(credits.capDollars)) cap",
+                        isEmphasized: appModel.primaryMetric == .credits
                     )
                 } else {
                     UsageRowUnavailableView(

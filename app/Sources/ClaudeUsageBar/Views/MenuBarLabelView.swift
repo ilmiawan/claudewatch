@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// The always-visible menu bar content: icon + session usage percentage + reset countdown — FR-1.1.
-/// Session metric only in Phase 1 (no color-coding, no icon-only mode — those are Phase 2).
+/// The always-visible menu bar content: icon + primary-metric usage percentage + reset
+/// countdown — FR-1.1. Which metric drives this is user-configurable (FR-1.3, default
+/// session). Icon color follows the neutral/amber/red threshold bands (FR-1.2), and an
+/// icon-only mode can hide the text entirely while keeping the colored icon (FR-1.4).
 struct MenuBarLabelView: View {
     @EnvironmentObject private var appModel: AppModel
 
@@ -15,25 +17,37 @@ struct MenuBarLabelView: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "gauge.with.dots.needle.50percent")
-            Text(labelText(now: now))
+                .foregroundStyle(iconColor ?? .primary)
+            if !appModel.iconOnlyMode {
+                Text(labelText(now: now))
+            }
         }
         .onReceive(tick) { now = $0 }
+    }
+
+    /// The band color for the current primary metric's percentage, or `nil` to fall back to
+    /// the system default tint (neutral band, or no data yet — never miscolor a "–" state).
+    private var iconColor: Color? {
+        guard appModel.authState == .signedIn, let window = appModel.primaryWindow else {
+            return nil
+        }
+        return UsageColorBand.forPercentage(window.usedPercentage).color
     }
 
     private func labelText(now: Date) -> String {
         guard appModel.authState == .signedIn else {
             return "–"
         }
-        guard let session = appModel.lastSnapshot?.session else {
+        guard let window = appModel.primaryWindow else {
             return appModel.isRefreshing ? "…" : "–"
         }
-        let percent = Int(session.usedPercentage.rounded())
+        let percent = Int(window.usedPercentage.rounded())
         let percentText = appModel.isStale ? "\(percent)%*" : "\(percent)%"
 
-        // Show the session reset countdown beside the percentage: "39% · 3h 12m".
+        // Show the reset countdown beside the percentage: "39% · 3h 12m".
         // Only when there's a future reset date — omit it entirely (percentage only) if the
         // window has no reset date or has already elapsed, to keep the bar clean.
-        guard let countdown = Self.countdownText(session.resetsAt, now: now) else {
+        guard let countdown = Self.countdownText(window.resetsAt, now: now) else {
             return percentText
         }
         return "\(percentText) · \(countdown)"

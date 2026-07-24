@@ -11,19 +11,28 @@ struct UsageRowView: View {
     let resetsAt: Date?
     /// Optional trailing detail shown instead of/alongside the percentage (e.g. "$3.20 / $10 cap" for credits — FR-2.3).
     let detailText: String?
+    /// True when this section is the user's chosen primary metric (FR-1.3) — bolded title +
+    /// an accent marker so the dropdown visually matches what's driving the menu bar.
+    let isEmphasized: Bool
 
-    init(title: String, usedPercentage: Double, resetsAt: Date?, detailText: String? = nil) {
+    init(title: String, usedPercentage: Double, resetsAt: Date?, detailText: String? = nil, isEmphasized: Bool = false) {
         self.title = title
         self.usedPercentage = usedPercentage
         self.resetsAt = resetsAt
         self.detailText = detailText
+        self.isEmphasized = isEmphasized
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
+                if isEmphasized {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Color.accentColor)
+                }
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12, weight: isEmphasized ? .bold : .medium))
                 Spacer()
                 Text(percentageText)
                     .font(.system(size: 12, weight: .semibold))
@@ -32,6 +41,7 @@ struct UsageRowView: View {
 
             ProgressView(value: min(max(usedPercentage, 0), 100), total: 100)
                 .progressViewStyle(.linear)
+                .tint(isEmphasized ? Color.accentColor : nil)
 
             HStack {
                 if let detailText {
