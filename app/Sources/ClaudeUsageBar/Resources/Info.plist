@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Menu-bar-only agent app: no Dock icon, no app switcher entry. -->
+    <key>LSUIElement</key>
+    <true/>
+
+    <key>CFBundleName</key>
+    <string>Claude Usage Bar</string>
+    <key>CFBundleDisplayName</key>
+    <string>Claude Usage Bar</string>
+    <key>CFBundleIdentifier</key>
+    <string>tech.hyperjump.claudeusagebar</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+
+    <!-- Networking to api.anthropic.com happens over plain HTTPS/TLS (ATS default is
+         satisfied — no exceptions needed since we don't call any non-HTTPS or
+         weak-TLS endpoint). No NSAppTransportSecurity overrides required. -->
+</dict>
+</plist>
