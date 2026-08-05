@@ -15,81 +15,123 @@ struct PreferencesView: View {
     @State private var thresholdsText: String = ""
 
     var body: some View {
-        Form {
-            Section("Refresh") {
-                Picker("Refresh interval", selection: $appModel.pollingInterval) {
-                    ForEach(PollingInterval.allCases) { interval in
-                        Text(interval.label).tag(interval)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                section("Refresh") {
+                    Picker("Refresh interval", selection: $appModel.pollingInterval) {
+                        ForEach(PollingInterval.allCases) { interval in
+                            Text(interval.label).tag(interval)
+                        }
                     }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+
+                    caption("Minimum is 1 minute to avoid triggering Anthropic's rate limits on the usage endpoint.")
                 }
-                .pickerStyle(.radioGroup)
 
-                Text("Minimum is 1 minute to avoid triggering Anthropic's rate limits on the usage endpoint.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
+                section("Menu Bar") {
+                    fieldLabel("Primary metric")
+                    Picker("Primary metric", selection: $appModel.primaryMetric) {
+                        ForEach(PrimaryMetric.allCases) { metric in
+                            Text(metric.label).tag(metric)
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
 
-            Section("Menu Bar") {
-                Picker("Primary metric", selection: $appModel.primaryMetric) {
+                    caption("Drives the menu bar percentage, color, and which section is highlighted in the dropdown.")
+
+                    Toggle("Icon-only mode", isOn: $appModel.iconOnlyMode)
+                        .padding(.top, 4)
+
+                    caption("Hides the percentage and countdown text in the menu bar; the icon stays colored by usage.")
+                }
+
+                section("Notifications") {
+                    fieldLabel("Thresholds (%)")
+                    TextField("e.g. 80, 95, 100", text: $thresholdsText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 220)
+                        .onAppear { thresholdsText = displayText(for: appModel.notificationSettings.thresholds) }
+                        .onSubmit(commitThresholds)
+
+                    caption("Comma-separated percentages, 1–100. Notifies once per threshold per reset window.")
+
+                    fieldLabel("Notify for these metrics")
+                        .padding(.top, 4)
                     ForEach(PrimaryMetric.allCases) { metric in
-                        Text(metric.label).tag(metric)
+                        Toggle(metric.label, isOn: metricToggleBinding(metric))
                     }
-                }
-                .pickerStyle(.radioGroup)
 
-                Text("Drives the menu bar percentage, color, and which section is highlighted in the dropdown.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    Divider()
+                        .padding(.vertical, 4)
 
-                Toggle("Icon-only mode", isOn: $appModel.iconOnlyMode)
+                    Toggle("Notify when a window resets to 0%", isOn: $appModel.notificationSettings.resetNotificationEnabled)
 
-                Text("Hides the percentage and countdown text in the menu bar; the icon stays colored by usage.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Notifications") {
-                Text("Thresholds (%)")
-                    .font(.system(size: 12, weight: .medium))
-                TextField("e.g. 80, 95, 100", text: $thresholdsText)
-                    .onAppear { thresholdsText = displayText(for: appModel.notificationSettings.thresholds) }
-                    .onSubmit(commitThresholds)
-
-                Text("Comma-separated percentages, 1–100. Notifies once per threshold per reset window.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-
-                ForEach(PrimaryMetric.allCases) { metric in
-                    Toggle(metric.label, isOn: metricToggleBinding(metric))
+                    caption("Off by default — an extra \"back to 0%\" notification per window reset.")
                 }
 
-                Divider()
-
-                Toggle("Notify when a window resets to 0%", isOn: $appModel.notificationSettings.resetNotificationEnabled)
-                Text("Off by default — an extra \"back to 0%\" notification per window reset.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Startup") {
-                Toggle("Launch at login", isOn: $appModel.launchAtLoginEnabled)
-            }
-
-            Section("Account") {
-                HStack {
-                    Text("Status:")
-                    Text(authStatusText)
-                        .foregroundStyle(.secondary)
+                section("Startup") {
+                    Toggle("Launch at login", isOn: $appModel.launchAtLoginEnabled)
                 }
-                if appModel.authState != .signedOut {
-                    Button("Sign Out") {
-                        appModel.signOut()
+
+                section("Account") {
+                    HStack(spacing: 6) {
+                        Text("Status:")
+                        Text(authStatusText)
+                            .foregroundStyle(.secondary)
+                    }
+                    if appModel.authState != .signedOut {
+                        Button("Sign Out") {
+                            appModel.signOut()
+                        }
+                        .padding(.top, 2)
                     }
                 }
             }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(20)
-        .frame(width: 360)
+        .frame(width: 460, height: 620)
+    }
+
+    // MARK: - Layout helpers
+    //
+    // Deliberately NOT using `Form`: on macOS its label column eats roughly half the width,
+    // which squeezed the radio groups and clipped the caption text mid-sentence. A plain
+    // left-aligned VStack with explicit section spacing keeps every control and every
+    // caption full-width and readable.
+
+    /// A titled block: bold header, hairline rule, then its content indented under it.
+    @ViewBuilder
+    private func section<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// Secondary explanatory text under a control. Wraps freely instead of truncating.
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Inline label for a control that has `labelsHidden()` or no built-in label.
+    private func fieldLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .medium))
     }
 
     private var authStatusText: String {
