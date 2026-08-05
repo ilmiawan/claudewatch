@@ -20,6 +20,8 @@ final class AppModel: ObservableObject {
 
     /// True when `lastSnapshot` is older than the current polling interval's worth of
     /// trust, i.e. the most recent refresh attempt failed and we're showing cached data.
+    /// FR-1.5/FR-3.4: never presented identically to a fresh value — see `StalenessPresenter`
+    /// (the pure, harness-tested logic this flag feeds) and its use in `MenuBarLabelView`.
     @Published private(set) var isStale: Bool = false
 
     /// True while a refresh (manual or scheduled) is in flight.
@@ -86,6 +88,16 @@ final class AppModel: ObservableObject {
     /// writes on every single poll that persisting this per-refresh would cost. Traded off
     /// explicitly in favor of simplicity; see increment report for the full justification.
     private var dedupState: [PrimaryMetric: NotificationDedupEngine.MetricState] = [:]
+
+    /// FR-3.3: consecutive refresh-failure count driving `BackoffSchedule`. Incremented on
+    /// generic network/decoding failures (the transient, "worth backing off" failure modes);
+    /// deliberately NOT incremented for `.unauthorized` (an auth problem, not a transient one —
+    /// backing off wouldn't help and the user is already prompted to sign in again) or for
+    /// `.rateLimited`/`.circuitOpen` (the harder 429 `CircuitBreaker` already governs those with
+    /// its own fixed >=30-minute cooldown; stacking a second growing delay on top would just be
+    /// confusing without changing behavior, since the breaker's cooldown already exceeds
+    /// anything this schedule would produce). Reset to 0 on any successful fetch.
+    private var consecutiveFailureCount: Int = 0
 
     // MARK: - Init
 
@@ -202,11 +214,20 @@ final class AppModel: ObservableObject {
             isStale = false
             statusMessage = nil
             await evaluateNotifications(for: snapshot)
+            // Success: clear the backoff — FR-3.3 only slows down repeated failures, it never
+            // permanently degrades the cadence once the endpoint is healthy again. The timer
+            // itself (not this method) is what re-reads `consecutiveFailureCount` on its next
+            // scheduling pass — see `startPollingTimer()` — so a manual refresh (dropdown open,
+            // footer button, wake-from-sleep) succeeding merely clears the counter here without
+            // touching the timer directly; the next scheduled tick naturally uses the shorter,
+            // healthy interval once it fires.
+            consecutiveFailureCount = 0
         } catch let error as UsageServiceError {
             handleRefreshError(error)
         } catch {
             isStale = (lastSnapshot != nil)
             statusMessage = "Refresh failed: \(error.localizedDescription)"
+            consecutiveFailureCount += 1
         }
     }
 
@@ -267,7 +288,10 @@ final class AppModel: ObservableObject {
     private func handleRefreshError(_ error: UsageServiceError) {
         switch error {
         case .rateLimited(let cooldownUntil):
-            // HTTP 429 circuit breaker — stop polling until cooldown elapses.
+            // HTTP 429 circuit breaker — stop polling until cooldown elapses. This is the
+            // harder, server-told-us-so cooldown (see `CircuitBreaker`); FR-3.3's growing
+            // backoff schedule deliberately does not also apply here (see
+            // `consecutiveFailureCount`'s doc comment).
             usageService.circuitBreaker.trip(until: cooldownUntil)
             isStale = (lastSnapshot != nil)
             statusMessage = "Rate limited by Anthropic — paused until \(cooldownUntil.formatted(date: .omitted, time: .shortened))."
@@ -280,20 +304,41 @@ final class AppModel: ObservableObject {
         case .network(let underlying):
             isStale = (lastSnapshot != nil)
             statusMessage = "Network error: \(underlying.localizedDescription)"
+            consecutiveFailureCount += 1
         case .decoding(let underlying):
             isStale = (lastSnapshot != nil)
             statusMessage = "Unexpected response shape: \(underlying.localizedDescription)"
+            consecutiveFailureCount += 1
         }
     }
 
     // MARK: - Timer management
 
+    /// Schedules the next poll at `BackoffSchedule.interval(baseInterval:consecutiveFailures:)`
+    /// — the user's configured `pollingInterval` when healthy (failure count 0), widening
+    /// automatically after repeated failures (FR-3.3) and settling back to normal cadence once
+    /// a refresh succeeds again (`refresh()` clears `consecutiveFailureCount` on success; the
+    /// very next tick then reads 0 and reschedules at the base interval).
+    ///
+    /// Deliberately a self-rescheduling one-shot timer (`repeats: false`, re-armed at the end
+    /// of each fire) rather than a fixed `repeats: true` timer: the wait time can change from
+    /// one tick to the next (e.g. 3 failures in a row, then recovery), and only a one-shot timer
+    /// re-read on every fire can reflect that — a fixed-repeat timer's interval is locked in at
+    /// creation. Manual refreshes (dropdown open, footer button, wake-from-sleep) do NOT touch
+    /// this timer at all; they only ever affect `consecutiveFailureCount`, which this timer
+    /// picks up passively on its own next scheduled fire.
     private func startPollingTimer() {
         stopPollingTimer()
-        let interval = pollingInterval.seconds
-        pollingTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let interval = BackoffSchedule.interval(
+            baseInterval: pollingInterval.seconds,
+            consecutiveFailures: consecutiveFailureCount
+        )
+        pollingTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             guard let self else { return }
-            Task { @MainActor in await self.refresh() }
+            Task { @MainActor in
+                await self.refresh()
+                self.startPollingTimer()
+            }
         }
     }
 
@@ -335,5 +380,24 @@ final class AppModel: ObservableObject {
     var primaryWindow: UsageWindow? {
         guard let snapshot = lastSnapshot else { return nil }
         return primaryMetric.window(in: snapshot) ?? snapshot.session
+    }
+
+    // MARK: - Reset to defaults (FR-6.3)
+
+    /// Restores every Phase 2 preference to its documented default: refresh interval, primary
+    /// metric, icon-only mode, notification thresholds, per-metric notification toggles, and
+    /// the reset-notification toggle. Deliberately scoped to exactly these — the FR-6.3 gate
+    /// check ("all prefs return to documented defaults") is about the Phase 2 preference set,
+    /// not launch-at-login (a Phase 1/FR-6.1 system-registration toggle, not a "preference
+    /// value" in the same sense, and not something a user resetting notification/display prefs
+    /// would expect to silently flip their login-item registration) or the signed-in account
+    /// itself. Each assignment goes through its existing `didSet`, so this automatically
+    /// persists via `PreferencesStore` and restarts the polling timer at the default interval —
+    /// no separate persistence code needed here.
+    func resetPreferencesToDefaults() {
+        pollingInterval = .default
+        primaryMetric = .default
+        iconOnlyMode = false
+        notificationSettings = .default
     }
 }

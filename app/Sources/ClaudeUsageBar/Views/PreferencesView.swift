@@ -75,6 +75,19 @@ struct PreferencesView: View {
                     Toggle("Launch at login", isOn: $appModel.launchAtLoginEnabled)
                 }
 
+                section("Reset") {
+                    Button("Reset Preferences to Defaults") {
+                        appModel.resetPreferencesToDefaults()
+                        // The threshold text field caches its own `String` copy of
+                        // `notificationSettings.thresholds` for free-form editing (see
+                        // `thresholdsText`'s doc comment) — resync it now, otherwise it would
+                        // keep showing the pre-reset text until the user happened to retype it.
+                        thresholdsText = displayText(for: appModel.notificationSettings.thresholds)
+                    }
+
+                    caption("Restores refresh interval, primary metric, icon-only mode, notification thresholds, per-metric notification toggles, and the reset-notification toggle to their defaults. Does not sign you out or change launch-at-login.")
+                }
+
                 section("Account") {
                     HStack(spacing: 6) {
                         Text("Status:")

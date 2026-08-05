@@ -8,7 +8,8 @@ let package = Package(
     ],
     products: [
         .executable(name: "ClaudeUsageBar", targets: ["ClaudeUsageBar"]),
-        .executable(name: "NotificationDedupHarness", targets: ["NotificationDedupHarness"])
+        .executable(name: "NotificationDedupHarness", targets: ["NotificationDedupHarness"]),
+        .executable(name: "BackoffStalenessHarness", targets: ["BackoffStalenessHarness"])
     ],
     targets: [
         // Pure, UI/AppKit/SwiftUI-independent logic that needs to be exercised outside the
@@ -46,6 +47,17 @@ let package = Package(
             name: "NotificationDedupHarness",
             dependencies: ["ClaudeUsageBarCore"],
             path: "Sources/NotificationDedupHarness"
+        ),
+        // Deterministic proof for Plan 002 Increment 3's two highest-risk items per the gate
+        // rule: FR-3.3 backoff intervals must be observed growing (and capped), and FR-1.5/
+        // FR-3.4 staleness presentation must never show a stale value indistinguishable from a
+        // fresh one. Same rationale/pattern as `NotificationDedupHarness` above (no XCTest/
+        // Swift Testing available in this Command-Line-Tools-only environment) — a plain
+        // executable importing `ClaudeUsageBarCore`, exits non-zero on any failed assertion.
+        .executableTarget(
+            name: "BackoffStalenessHarness",
+            dependencies: ["ClaudeUsageBarCore"],
+            path: "Sources/BackoffStalenessHarness"
         )
     ]
 )
